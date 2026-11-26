@@ -29,10 +29,8 @@ dist-ssr
 .branches
 .temp
 
-# Large local reference material (keep the written deliverables tracked)
-docs/*.xlsx
-docs/*.docx
-docs/*.pdf
+# Capstone documents (manuscript, ERD, forms) stay local and are never committed
+docs/
 
 # Build info and local data exports
 *.tsbuildinfo
