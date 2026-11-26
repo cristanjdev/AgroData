@@ -1,3 +1,10 @@
+-- !!! LEGACY BOOTSTRAP - READ BEFORE RUNNING !!!
+-- This script DROPS the AGRODATA tables listed below (and all their data) and
+-- recreates the original crop-era schema. It predates migrations 0004 and
+-- 0006-0015 (sector tables, security hardening, backup/restore, audit
+-- integrity). Never run it against a database that contains data. For a new
+-- project, run the numbered files in supabase/migrations in order instead.
+-- ============================================================================
 -- ============================================================================
 -- AGRODATA - COMPLETE SETUP SCRIPT (run once in Supabase SQL Editor)
 -- This combines schema + RLS policies + seed data. Paste the whole file into

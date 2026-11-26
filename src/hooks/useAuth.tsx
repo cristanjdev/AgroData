@@ -8,6 +8,9 @@ interface AuthContextValue {
   profile: AppUser | null;
   loading: boolean;
   isAdmin: boolean;
+  /** Why the last sign-in was refused after authenticating (inactive / unlinked account). */
+  accessDenied: string | null;
+  clearAccessDenied: () => void;
   signIn: (email: string, password: string) => Promise<{ error: string | null }>;
   signOut: () => Promise<void>;
   refreshProfile: () => Promise<void>;
@@ -19,14 +22,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = React.useState<Session | null>(null);
   const [profile, setProfile] = React.useState<AppUser | null>(null);
   const [loading, setLoading] = React.useState(true);
+  const [accessDenied, setAccessDenied] = React.useState<string | null>(null);
 
   const loadProfile = React.useCallback(async (authId: string) => {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from("users")
       .select("*, user_roles(*)")
       .eq("auth_id", authId)
       .maybeSingle();
-    setProfile((data as AppUser) ?? null);
+
+    // A failed query is not proof the account is unusable; keep the session and
+    // let the data screens surface the error instead of signing the user out.
+    if (error) {
+      setProfile(null);
+      return;
+    }
+
+    const found = (data as AppUser | null) ?? null;
+    // Row Level Security already blocks every data table for an inactive or
+    // unlinked account, so such a user would only see empty screens. Say why and
+    // end the session instead.
+    if (!found || found.account_status !== "ACTIVE") {
+      setProfile(null);
+      setAccessDenied(
+        found
+          ? "This account has been deactivated. Contact the Municipal Agriculturalist to regain access."
+          : "This login is not linked to an OMA profile. Contact the Municipal Agriculturalist."
+      );
+      await supabase.auth.signOut();
+      return;
+    }
+    setProfile(found);
   }, []);
 
   React.useEffect(() => {
@@ -76,7 +102,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [loadProfile]);
 
+  const clearAccessDenied = React.useCallback(() => setAccessDenied(null), []);
+
   const signIn = React.useCallback(async (email: string, password: string) => {
+    setAccessDenied(null);
     const { error } = await supabase.auth.signInWithPassword({ email, password });
     return { error: error?.message ?? null };
   }, []);
@@ -95,6 +124,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     profile,
     loading,
     isAdmin: profile?.user_roles?.role_name === "Municipal Agriculturalist",
+    accessDenied,
+    clearAccessDenied,
     signIn,
     signOut,
     refreshProfile,

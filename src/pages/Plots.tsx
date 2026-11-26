@@ -43,6 +43,7 @@ import {
   fetchFarmOptions,
   fetchPlots,
   updatePlot,
+  type PlotFilters,
   type PlotInput,
 } from "@/features/farms";
 import type { FarmPlot } from "@/types/database";
@@ -83,7 +84,7 @@ export default function PlotsPage() {
     queryKey: ["plots", debounced, page, statusFilter, farmFilter],
     queryFn: () =>
       fetchPlots(debounced, page, PAGE_SIZE, {
-        status: statusFilter as any,
+        status: statusFilter as PlotFilters["status"],
         farmId: farmFilter === "ALL" ? "ALL" : Number(farmFilter),
       }),
     placeholderData: keepPreviousData,

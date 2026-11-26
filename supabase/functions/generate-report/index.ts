@@ -5,6 +5,8 @@
 // Report types:
 //   quarterly_crop_production | seasonal_farm_inventory
 //   annual_municipal_summary  | farmer_registry
+import { fetchAllRows } from "../_shared/fetchAll.ts";
+import { groupCropProduction, type CropHarvest } from "../_shared/cropProduction.ts";
 import { corsHeaders, jsonResponse } from "../_shared/cors.ts";
 import { AuthorizationError, createUserClient, requireAdmin } from "../_shared/client.ts";
 
@@ -79,7 +81,9 @@ interface ReportResult {
 }
 
 interface HarvestRow {
+  planting_id: number;
   quantity_harvested: number;
+  unit: string | null;
   harvested_at: string;
   planting_records: {
     area_planted: number;
@@ -120,11 +124,14 @@ Deno.serve(async (req: Request) => {
     const period = periodLabel(from, to);
 
     if (type === "farmer_registry") {
-      const { data, error } = await supabase
-        .from("farmers")
-        .select("first_name, last_name, sex, barangay, contact_no, registration_date")
-        .order("barangay");
-      if (error) throw error;
+      const data = await fetchAllRows<Record<string, string>>((from, to) =>
+        supabase
+          .from("farmers")
+          .select("first_name, last_name, sex, barangay, contact_no, registration_date")
+          .order("barangay")
+          .order("farmer_id")
+          .range(from, to)
+      );
       const result: ReportResult = {
         title: "Registered Farmers Registry",
         subtitle: "OMA Kinoguitan · Farmer profiling report",
@@ -164,28 +171,35 @@ Deno.serve(async (req: Request) => {
     }
 
     // quarterly_crop_production + annual_municipal_summary aggregate harvest data.
-    const { data, error } = await supabase
-      .from("harvest_inventory")
-      .select(
-        "quantity_harvested, harvested_at, planting_records(area_planted, crops(crop_name, crop_category), farm_plots(farms(barangay)))"
-      );
-    if (error) throw error;
+    const data = await fetchAllRows((from, to) =>
+      supabase
+        .from("harvest_inventory")
+        .select(
+          "planting_id, quantity_harvested, unit, harvested_at, planting_records(area_planted, crops(crop_name, crop_category), farm_plots(farms(barangay)))"
+        )
+        .order("inventory_id")
+        .range(from, to)
+    );
 
     const rowsRaw = ((data ?? []) as unknown as HarvestRow[]).filter((r) =>
       withinRange(r.harvested_at, from, to)
     );
 
+    // Grouped per unit, with each planting's area counted once per group
+    // (see _shared/cropProduction.ts).
+    const harvests: CropHarvest[] = rowsRaw.map((r) => ({
+      planting_id: r.planting_id,
+      quantity_harvested: Number(r.quantity_harvested ?? 0),
+      unit: r.unit,
+      area_planted: Number(r.planting_records?.area_planted ?? 0),
+      keys: {
+        barangay: r.planting_records?.farm_plots?.farms?.barangay ?? "Unknown",
+        crop: r.planting_records?.crops?.crop_name ?? "Unknown",
+        category: r.planting_records?.crops?.crop_category ?? "Uncategorized",
+      },
+    }));
+
     if (type === "quarterly_crop_production") {
-      const map = new Map<string, { barangay: string; crop: string; yield: number; area: number }>();
-      for (const r of rowsRaw) {
-        const barangay = r.planting_records?.farm_plots?.farms?.barangay ?? "Unknown";
-        const crop = r.planting_records?.crops?.crop_name ?? "Unknown";
-        const key = `${barangay}|${crop}`;
-        const cur = map.get(key) ?? { barangay, crop, yield: 0, area: 0 };
-        cur.yield += Number(r.quantity_harvested ?? 0);
-        cur.area += Number(r.planting_records?.area_planted ?? 0);
-        map.set(key, cur);
-      }
       const result: ReportResult = {
         title: "Quarterly Crop Production Report",
         subtitle: `OMA Kinoguitan · ${period}`,
@@ -194,36 +208,30 @@ Deno.serve(async (req: Request) => {
           { key: "crop", label: "Crop" },
           { key: "area", label: "Area Planted (ha)", numeric: true },
           { key: "yield", label: "Total Yield", numeric: true },
+          { key: "unit", label: "Unit" },
           { key: "avg", label: "Avg Yield/ha", numeric: true },
         ],
-        rows: [...map.values()]
-          .map((v) => ({
-            barangay: v.barangay,
-            crop: v.crop,
-            area: round(v.area),
-            yield: round(v.yield),
-            avg: v.area > 0 ? round(v.yield / v.area) : 0,
+        rows: groupCropProduction(harvests, ["barangay", "crop"])
+          .map((g) => ({
+            barangay: g.keys.barangay,
+            crop: g.keys.crop,
+            area: g.area,
+            yield: g.yield,
+            unit: g.unit,
+            avg: g.avg,
           }))
           .sort(
             (a, b) =>
-              String(a.barangay).localeCompare(String(b.barangay)) ||
-              (b.yield as number) - (a.yield as number)
+              a.barangay.localeCompare(b.barangay) ||
+              a.crop.localeCompare(b.crop) ||
+              b.yield - a.yield
           ),
         generatedAt,
       };
       return jsonResponse(result);
     }
 
-    // annual_municipal_summary — consolidated per crop category + crop.
-    const map = new Map<string, { crop: string; category: string; yield: number; area: number }>();
-    for (const r of rowsRaw) {
-      const crop = r.planting_records?.crops?.crop_name ?? "Unknown";
-      const category = r.planting_records?.crops?.crop_category ?? "Uncategorized";
-      const cur = map.get(crop) ?? { crop, category, yield: 0, area: 0 };
-      cur.yield += Number(r.quantity_harvested ?? 0);
-      cur.area += Number(r.planting_records?.area_planted ?? 0);
-      map.set(crop, cur);
-    }
+    // annual_municipal_summary — consolidated per crop category + crop + unit.
     const result: ReportResult = {
       title: "Annual Municipal Agriculture Summary",
       subtitle: `OMA Kinoguitan · ${period}`,
@@ -232,20 +240,23 @@ Deno.serve(async (req: Request) => {
         { key: "crop", label: "Crop" },
         { key: "area", label: "Total Area (ha)", numeric: true },
         { key: "yield", label: "Total Yield", numeric: true },
+        { key: "unit", label: "Unit" },
         { key: "avg", label: "Avg Yield/ha", numeric: true },
       ],
-      rows: [...map.values()]
-        .map((v) => ({
-          category: v.category,
-          crop: v.crop,
-          area: round(v.area),
-          yield: round(v.yield),
-          avg: v.area > 0 ? round(v.yield / v.area) : 0,
+      rows: groupCropProduction(harvests, ["category", "crop"])
+        .map((g) => ({
+          category: g.keys.category,
+          crop: g.keys.crop,
+          area: g.area,
+          yield: g.yield,
+          unit: g.unit,
+          avg: g.avg,
         }))
         .sort(
           (a, b) =>
-            String(a.category).localeCompare(String(b.category)) ||
-            (b.yield as number) - (a.yield as number)
+            a.category.localeCompare(b.category) ||
+            a.crop.localeCompare(b.crop) ||
+            b.yield - a.yield
         ),
       generatedAt,
     };
@@ -280,25 +291,32 @@ async function seasonalFarmInventory(
   from?: string,
   to?: string
 ): Promise<ReportResult> {
-  const { data: farms, error: farmErr } = await supabase
-    .from("farms")
-    .select(
-      "farm_id, farm_name, barangay, total_area, soil_type, irrigation_type, farmers(first_name, last_name)"
-    )
-    .order("barangay");
-  if (farmErr) throw farmErr;
+  const farms = await fetchAllRows((from, to) =>
+    supabase
+      .from("farms")
+      .select(
+        "farm_id, farm_name, barangay, total_area, soil_type, irrigation_type, farmers(first_name, last_name)"
+      )
+      .order("barangay")
+      .order("farm_id")
+      .range(from, to)
+  );
 
-  const { data: plots, error: plotErr } = await supabase.from("farm_plots").select("farm_id");
-  if (plotErr) throw plotErr;
+  const plots = await fetchAllRows((from, to) =>
+    supabase.from("farm_plots").select("farm_id").order("plot_id").range(from, to)
+  );
   const plotCount = new Map<number, number>();
   for (const p of (plots ?? []) as { farm_id: number }[]) {
     plotCount.set(p.farm_id, (plotCount.get(p.farm_id) ?? 0) + 1);
   }
 
-  const { data: plantings, error: plantErr } = await supabase
-    .from("planting_records")
-    .select("planting_date, farm_plots(farm_id)");
-  if (plantErr) throw plantErr;
+  const plantings = await fetchAllRows((from, to) =>
+    supabase
+      .from("planting_records")
+      .select("planting_date, farm_plots(farm_id)")
+      .order("planting_id")
+      .range(from, to)
+  );
   const plantingCount = new Map<number, number>();
   for (const pr of (plantings ?? []) as unknown as {
     planting_date: string;
@@ -371,12 +389,15 @@ async function livestockInventory(
   from?: string,
   to?: string
 ): Promise<ReportResult> {
-  const { data, error } = await supabase
-    .from("livestock_records")
-    .select(
-      "record_date, farmer_id, barangay, inventory_count, births, deaths, disposed, production_qty, production_unit, livestock_species(species_name, category)"
-    );
-  if (error) throw error;
+  const data = await fetchAllRows((from, to) =>
+    supabase
+      .from("livestock_records")
+      .select(
+        "record_date, farmer_id, barangay, inventory_count, births, deaths, disposed, production_qty, production_unit, livestock_species(species_name, category)"
+      )
+      .order("record_id")
+      .range(from, to)
+  );
 
   const rows = ((data ?? []) as unknown as LivestockRow[]).filter((r) =>
     withinRange(r.record_date, from, to)
@@ -475,10 +496,13 @@ async function fisheriesCatch(
   from?: string,
   to?: string
 ): Promise<ReportResult> {
-  const { data, error } = await supabase
-    .from("fish_catch")
-    .select("catch_date, subsector, species_name, quantity, unit");
-  if (error) throw error;
+  const data = await fetchAllRows((from, to) =>
+    supabase
+      .from("fish_catch")
+      .select("catch_date, subsector, species_name, quantity, unit")
+      .order("catch_id")
+      .range(from, to)
+  );
 
   const rows = ((data ?? []) as unknown as CatchRow[]).filter((r) =>
     withinRange(r.catch_date, from, to)
@@ -543,12 +567,15 @@ async function aquacultureSummary(
   from?: string,
   to?: string
 ): Promise<ReportResult> {
-  const { data, error } = await supabase
-    .from("aquaculture_cycles")
-    .select(
-      "species_name, unit, status, stocking_date, stocking_qty, harvest_qty, aquaculture_sites(site_type)"
-    );
-  if (error) throw error;
+  const data = await fetchAllRows((from, to) =>
+    supabase
+      .from("aquaculture_cycles")
+      .select(
+        "species_name, unit, status, stocking_date, stocking_qty, harvest_qty, aquaculture_sites(site_type)"
+      )
+      .order("cycle_id")
+      .range(from, to)
+  );
 
   // Filter by stocking-date period (cycles are reported by stocking cohort).
   const rows = ((data ?? []) as unknown as AquaSummaryRow[]).filter((r) =>

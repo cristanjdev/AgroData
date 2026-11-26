@@ -142,7 +142,7 @@ function UnitsCard() {
   const [search, setSearch] = React.useState("");
   const [dimensionFilter, setDimensionFilter] = React.useState("ALL");
   const [statusFilter, setStatusFilter] = React.useState("ALL");
-  const rows = data ?? [];
+  const rows = React.useMemo(() => data ?? [], [data]);
 
   const filteredRows = React.useMemo(() => {
     let list = rows;
@@ -458,7 +458,7 @@ function AquaticSpeciesCard() {
 
   const [search, setSearch] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("ALL");
-  const rows = data ?? [];
+  const rows = React.useMemo(() => data ?? [], [data]);
 
   const filteredRows = React.useMemo(() => {
     let list = rows;

@@ -34,6 +34,13 @@ export default tseslint.config(
     },
   },
   {
+    // shadcn/ui primitives, providers and context hooks deliberately export a
+    // component together with its variants/hook; the fast-refresh warning would
+    // only ask to split files that are meant to stay together.
+    files: ["src/components/ui/**", "src/components/theme-provider.tsx", "src/hooks/**"],
+    rules: { "react-refresh/only-export-components": "off" },
+  },
+  {
     // Config files run in Node.
     files: ["*.config.{js,ts}", "postcss.config.js", "tailwind.config.*"],
     languageOptions: { globals: globals.node },

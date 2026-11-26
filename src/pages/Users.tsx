@@ -407,9 +407,17 @@ export default function UsersPage() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        title={`${u.account_status === "ACTIVE" ? "Deactivate" : "Activate"} ${
-                          u.first_name
-                        } ${u.last_name}`}
+                        // An administrator cannot deactivate their own account; that
+                        // would lock them out mid-session (the database also refuses
+                        // to deactivate the last active administrator).
+                        disabled={u.user_id === profile?.user_id}
+                        title={
+                          u.user_id === profile?.user_id
+                            ? "You cannot change the status of your own account"
+                            : `${u.account_status === "ACTIVE" ? "Deactivate" : "Activate"} ${
+                                u.first_name
+                              } ${u.last_name}`
+                        }
                         onClick={() => setStatusTarget(u)}
                       >
                         <Power className="h-4 w-4" />

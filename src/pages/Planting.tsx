@@ -44,6 +44,7 @@ import {
   fetchPlantingRecords,
   fetchPlotOptions,
   updatePlanting,
+  type PlantingFilters,
   type PlantingInput,
 } from "@/features/planting";
 import { fetchCrops } from "@/features/crops";
@@ -98,7 +99,7 @@ export default function PlantingPage() {
     queryKey: ["planting", debounced, page, statusFilter, cropFilter, fromDate, toDate],
     queryFn: () =>
       fetchPlantingRecords(debounced, page, PAGE_SIZE, {
-        status: statusFilter as any,
+        status: statusFilter as PlantingFilters["status"],
         cropId: cropFilter === "ALL" ? "ALL" : Number(cropFilter),
         from: fromDate || undefined,
         to: toDate || undefined,

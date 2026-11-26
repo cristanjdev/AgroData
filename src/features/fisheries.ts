@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { containsPattern, fetchAll } from "@/lib/fetchAll";
 import { todayISO } from "@/lib/utils";
 import type {
   FishCatch,
@@ -43,7 +44,7 @@ export async function fetchFisherfolk(
     .order("registered_at", { ascending: false })
     .range(from, to);
   if (search.trim()) {
-    const term = `%${search.trim()}%`;
+    const term = containsPattern(search);
     query = query.or(`barangay.ilike.${term},vessel_type.ilike.${term},gear_type.ilike.${term}`);
   }
   if (filters.involvement) query = query.eq("involvement", filters.involvement);
@@ -54,13 +55,21 @@ export async function fetchFisherfolk(
 }
 
 export async function fetchDistinctFisherfolkBarangays(): Promise<string[]> {
-  const { data, error } = await supabase
-    .from("fisherfolk")
-    .select("barangay")
-    .not("barangay", "is", null);
-  if (error) return [];
+  let data: { barangay: string }[];
+  try {
+    data = await fetchAll<{ barangay: string }>((from, to) =>
+      supabase
+        .from("fisherfolk")
+        .select("barangay")
+        .not("barangay", "is", null)
+        .order("fisherfolk_id")
+        .range(from, to)
+    );
+  } catch {
+    return [];
+  }
   const set = new Set<string>();
-  for (const row of (data as { barangay: string }[]) ?? []) {
+  for (const row of data) {
     if (row.barangay && row.barangay.trim()) {
       set.add(row.barangay.trim());
     }
@@ -97,12 +106,17 @@ export interface FisherfolkOption {
 }
 
 export async function fetchFisherfolkOptions(): Promise<FisherfolkOption[]> {
-  const { data, error } = await supabase
-    .from("fisherfolk")
-    .select("fisherfolk_id, barangay, farmers(first_name, last_name)")
-    .order("fisherfolk_id");
-  if (error) throw error;
-  return (data as unknown as FisherfolkOption[]) ?? [];
+  return fetchAll<FisherfolkOption>(
+    (from, to) =>
+      supabase
+        .from("fisherfolk")
+        .select("fisherfolk_id, barangay, farmers(first_name, last_name)")
+        .order("fisherfolk_id")
+        .range(from, to) as unknown as PromiseLike<{
+        data: FisherfolkOption[] | null;
+        error: { message: string } | null;
+      }>
+  );
 }
 
 /**
@@ -111,9 +125,10 @@ export async function fetchFisherfolkOptions(): Promise<FisherfolkOption[]> {
  * this to hide producers that are already registered.
  */
 export async function fetchRegisteredFisherfolkFarmerIds(): Promise<number[]> {
-  const { data, error } = await supabase.from("fisherfolk").select("farmer_id");
-  if (error) throw error;
-  return ((data as { farmer_id: number }[]) ?? []).map((r) => r.farmer_id);
+  const data = await fetchAll<{ farmer_id: number }>((from, to) =>
+    supabase.from("fisherfolk").select("farmer_id").order("fisherfolk_id").range(from, to)
+  );
+  return data.map((r) => r.farmer_id);
 }
 
 // ---------------------------------------------------------------------------

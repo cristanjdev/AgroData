@@ -1,8 +1,10 @@
 import { supabase } from "@/lib/supabase";
+import { fetchAll } from "@/lib/fetchAll";
 
 // Order matters for restore (parents before children). Covers every sector:
-// crops, livestock/poultry, fisheries, and aquaculture, plus the stored
-// statistical summaries and the audit trail.
+// crops, livestock/poultry, fisheries, and aquaculture, plus the reference
+// catalogs and the audit trail. Statistical summaries are not stored; they are
+// computed live from these tables.
 export const TABLES = [
   "user_roles",
   "users",
@@ -14,16 +16,12 @@ export const TABLES = [
   "farm_plots",
   "planting_records",
   "harvest_inventory",
-  "yield_statistics",
   "livestock_species",
   "livestock_records",
   "fisherfolk",
   "fish_catch",
   "aquaculture_sites",
   "aquaculture_cycles",
-  "livestock_statistics",
-  "fisheries_statistics",
-  "aquaculture_statistics",
   "audit_logs",
 ] as const;
 
@@ -40,16 +38,12 @@ export const PK: Record<TableName, string> = {
   farm_plots: "plot_id",
   planting_records: "planting_id",
   harvest_inventory: "inventory_id",
-  yield_statistics: "stat_id",
   livestock_species: "species_id",
   livestock_records: "record_id",
   fisherfolk: "fisherfolk_id",
   fish_catch: "catch_id",
   aquaculture_sites: "site_id",
   aquaculture_cycles: "cycle_id",
-  livestock_statistics: "stat_id",
-  fisheries_statistics: "stat_id",
-  aquaculture_statistics: "stat_id",
   audit_logs: "log_id",
 };
 
@@ -59,9 +53,11 @@ export const PK: Record<TableName, string> = {
  *  2 = adds livestock/poultry, fisheries, aquaculture, and sector statistics.
  *  3 = adds aquaculture_statistics (migration 0012).
  *  4 = adds measurement_units and aquatic_species catalogs (migration 0014).
+ *  5 = drops the stored *_statistics summaries (migration 0016); older files that
+ *      contain them still restore, and those tables are ignored.
  * Older files still restore: absent tables are simply reported as 0 rows.
  */
-export const BACKUP_VERSION = 4;
+export const BACKUP_VERSION = 5;
 
 export interface BackupFile {
   app: "AGRODATA";
@@ -73,9 +69,11 @@ export interface BackupFile {
 export async function exportBackup(): Promise<BackupFile> {
   const data: Record<string, unknown[]> = {};
   for (const table of TABLES) {
-    const { data: rows, error } = await supabase.from(table).select("*");
-    if (error) throw error;
-    data[table] = rows ?? [];
+    // Page through each table: a single select is capped at 1000 rows, which
+    // would silently truncate the backup of any larger table.
+    data[table] = await fetchAll<unknown>((from, to) =>
+      supabase.from(table).select("*").order(PK[table]).range(from, to)
+    );
   }
   return {
     app: "AGRODATA",
@@ -100,40 +98,37 @@ export interface RestoreResult {
 }
 
 /**
- * Restores records from a backup file. Rows are upserted by primary key so
- * relationships are preserved, then identity sequences are resynced so future
- * inserts don't collide. Existing records with matching IDs are updated.
+ * Restores records from a backup file via the `restore_backup` database
+ * function. Rows are upserted by primary key so relationships are preserved,
+ * and identity sequences are resynced so future inserts don't collide. The whole
+ * restore runs in a single transaction: if any table fails, nothing is changed.
+ * Existing records with matching IDs are updated.
  */
 export async function restoreBackup(backup: BackupFile): Promise<RestoreResult> {
-  if (backup?.app !== "AGRODATA" || !backup.data) {
+  if (backup?.app !== "AGRODATA" || !backup.data || typeof backup.data !== "object") {
     throw new Error("Invalid AGRODATA backup file.");
   }
 
-  const restored: Record<string, number> = {};
-
+  // Validate shape up front so a malformed file is rejected before it is sent.
+  const payload: Record<string, unknown[]> = {};
   for (const table of TABLES) {
-    const rows = (backup.data[table] as Record<string, unknown>[]) ?? [];
-    if (rows.length === 0) {
-      restored[table] = 0;
-      continue;
+    const rows = backup.data[table];
+    if (rows === undefined) continue;
+    if (!Array.isArray(rows) || rows.some((r) => r === null || typeof r !== "object")) {
+      throw new Error(`Backup table "${table}" is not a list of records.`);
     }
-
-    // audit_logs has no UPDATE policy -> insert only, skipping duplicates.
-    const ignoreDuplicates = table === "audit_logs";
-    const { error } = await supabase
-      .from(table)
-      .upsert(rows, { onConflict: PK[table], ignoreDuplicates });
-    if (error) throw new Error(`Failed restoring "${table}": ${error.message}`);
-    restored[table] = rows.length;
+    if (rows.length > 0 && rows.some((r) => !((PK[table] as string) in (r as object)))) {
+      throw new Error(`Backup table "${table}" has rows without a "${PK[table]}" value.`);
+    }
+    payload[table] = rows;
   }
 
-  // Advance identity sequences past the restored IDs.
-  const { error: rpcError } = await supabase.rpc("resync_identity_sequences");
-  if (rpcError) {
-    // Non-fatal: data is restored, but warn about sequence state.
-    console.warn("[AGRODATA] resync_identity_sequences failed:", rpcError.message);
-  }
+  const { data, error } = await supabase.rpc("restore_backup", { p_data: payload });
+  if (error) throw new Error(`Restore failed and was rolled back: ${error.message}`);
 
+  const counts = (data ?? {}) as Record<string, number>;
+  const restored: Record<string, number> = {};
+  for (const table of TABLES) restored[table] = counts[table] ?? 0;
   return { restored };
 }
 

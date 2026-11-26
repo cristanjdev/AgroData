@@ -21,7 +21,7 @@ describe("backup table coverage", () => {
     expect(new Set(TABLES).size).toBe(TABLES.length);
   });
 
-  it("covers every sector table added by migrations 0006, 0007, and 0012", () => {
+  it("covers every sector table added by migration 0006", () => {
     const required = [
       "livestock_species",
       "livestock_records",
@@ -29,12 +29,15 @@ describe("backup table coverage", () => {
       "fish_catch",
       "aquaculture_sites",
       "aquaculture_cycles",
-      "livestock_statistics",
-      "fisheries_statistics",
-      "aquaculture_statistics",
     ];
     for (const table of required) {
       expect(TABLES, `sector table "${table}" is not backed up`).toContain(table);
+    }
+  });
+
+  it("does not back up computed summaries, which are derived live", () => {
+    for (const table of TABLES) {
+      expect(table.endsWith("_statistics"), `"${table}" is derived data`).toBe(false);
     }
   });
 
@@ -59,7 +62,6 @@ describe("backup table coverage", () => {
       ["fisherfolk", "fish_catch"],
       ["farmers", "aquaculture_sites"],
       ["aquaculture_sites", "aquaculture_cycles"],
-      ["livestock_species", "livestock_statistics"],
     ];
 
     for (const [parent, child] of parentChildPairs) {
@@ -71,5 +73,38 @@ describe("backup table coverage", () => {
 
   it("uses a backup version that reflects sector coverage", () => {
     expect(BACKUP_VERSION).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe("restoreBackup validation", () => {
+  it("rejects files that are not AGRODATA backups", async () => {
+    const { restoreBackup } = await import("./backup");
+    await expect(
+      restoreBackup({ app: "OTHER", version: 1, generatedAt: "", data: {} } as never)
+    ).rejects.toThrow(/Invalid AGRODATA backup/);
+  });
+
+  it("rejects a table that is not a list of records", async () => {
+    const { restoreBackup } = await import("./backup");
+    await expect(
+      restoreBackup({
+        app: "AGRODATA",
+        version: BACKUP_VERSION,
+        generatedAt: "",
+        data: { farmers: { farmer_id: 1 } },
+      } as never)
+    ).rejects.toThrow(/not a list of records/);
+  });
+
+  it("rejects rows that lack their primary key", async () => {
+    const { restoreBackup } = await import("./backup");
+    await expect(
+      restoreBackup({
+        app: "AGRODATA",
+        version: BACKUP_VERSION,
+        generatedAt: "",
+        data: { farmers: [{ first_name: "A" }] },
+      })
+    ).rejects.toThrow(/without a "farmer_id"/);
   });
 });

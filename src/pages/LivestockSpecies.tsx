@@ -63,7 +63,7 @@ export default function LivestockSpeciesPage() {
     placeholderData: keepPreviousData,
   });
   const invalidate = () => qc.invalidateQueries({ queryKey: ["livestock-species"] });
-  const species = data ?? [];
+  const species = React.useMemo(() => data ?? [], [data]);
 
   const filteredSpecies = React.useMemo(() => {
     let list = species;

@@ -101,27 +101,6 @@ begin
          'PLANTED'
   from public.farm_plots p;
 
-  -- ---------- Yearly yield statistics per crop (computed summaries) --------
-  insert into public.yield_statistics (
-    crop_id, barangay, period_type, period_start, period_end,
-    total_area_planted, total_yield, average_yield_per_hectare, farmer_count, computed_at
-  )
-  select pr.crop_id,
-         null,
-         'YEARLY',
-         make_date(extract(year from pr.planting_date)::int, 1, 1),
-         make_date(extract(year from pr.planting_date)::int, 12, 31),
-         round(sum(pr.area_planted), 2),
-         round(sum(hi.quantity_harvested), 2),
-         round(sum(hi.quantity_harvested) / nullif(sum(pr.area_planted), 0), 2),
-         count(distinct fm.farmer_id),
-         now()
-  from public.planting_records pr
-  join public.harvest_inventory hi on hi.planting_id = pr.planting_id
-  join public.farm_plots p on p.plot_id = pr.plot_id
-  join public.farms fm on fm.farm_id = p.farm_id
-  group by pr.crop_id, extract(year from pr.planting_date);
-
   raise notice 'AGRODATA crop sample data inserted successfully.';
 end $$;
 
@@ -276,70 +255,6 @@ begin
          'kg',
          'STOCKED'
   from public.aquaculture_sites s;
-
-  -- ==========================================================================
-  -- Stored sector statistics (yearly), mirroring yield_statistics for crops.
-  -- The compute-statistics Edge Function recomputes these on demand.
-  -- ==========================================================================
-  insert into public.livestock_statistics (
-    species_id, barangay, period_type, period_start, period_end,
-    total_inventory, total_births, total_deaths, total_disposed,
-    total_production, computed_at
-  )
-  select lr.species_id,
-         null,
-         'YEARLY',
-         make_date(extract(year from lr.record_date)::int, 1, 1),
-         make_date(extract(year from lr.record_date)::int, 12, 31),
-         sum(lr.inventory_count),
-         sum(lr.births),
-         sum(lr.deaths),
-         sum(lr.disposed),
-         round(sum(coalesce(lr.production_qty, 0)), 2),
-         now()
-  from public.livestock_records lr
-  group by lr.species_id, extract(year from lr.record_date);
-
-  insert into public.fisheries_statistics (
-    subsector, species_name, unit, period_type, period_start, period_end,
-    total_catch, catch_records, computed_at
-  )
-  select fc.subsector,
-         fc.species_name,
-         coalesce(nullif(fc.unit, ''), 'kg'),
-         'YEARLY',
-         make_date(extract(year from fc.catch_date)::int, 1, 1),
-         make_date(extract(year from fc.catch_date)::int, 12, 31),
-         round(sum(fc.quantity), 2),
-         count(*),
-         now()
-  from public.fish_catch fc
-  group by fc.subsector, fc.species_name, coalesce(nullif(fc.unit, ''), 'kg'),
-           extract(year from fc.catch_date);
-
-  -- Aquaculture yearly summaries (migration 0012), bucketed by stocking year,
-  -- grouped by species, site type, and unit.
-  insert into public.aquaculture_statistics (
-    species_name, site_type, unit, period_type, period_start, period_end,
-    total_stocked, total_harvested, active_cycles, harvested_cycles, lost_cycles,
-    computed_at
-  )
-  select ac.species_name,
-         s.site_type,
-         coalesce(nullif(ac.unit, ''), 'kg'),
-         'YEARLY',
-         make_date(extract(year from ac.stocking_date)::int, 1, 1),
-         make_date(extract(year from ac.stocking_date)::int, 12, 31),
-         round(sum(coalesce(ac.stocking_qty, 0)), 2),
-         round(sum(coalesce(ac.harvest_qty, 0)), 2),
-         count(*) filter (where ac.status = 'STOCKED'),
-         count(*) filter (where ac.status = 'HARVESTED'),
-         count(*) filter (where ac.status = 'LOST'),
-         now()
-  from public.aquaculture_cycles ac
-  join public.aquaculture_sites s on s.site_id = ac.site_id
-  group by ac.species_name, s.site_type, coalesce(nullif(ac.unit, ''), 'kg'),
-           extract(year from ac.stocking_date);
 
   -- ---------- A few audit log entries (linked to any existing user) --------
   insert into public.audit_logs (user_id, action, entity, entity_id, details, created_at)

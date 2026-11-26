@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
   Area,
   AreaChart,
@@ -12,11 +12,9 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Calculator, Loader2 } from "lucide-react";
 import { PageHeader } from "@/components/shared/PageHeader";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import {
   Select,
@@ -34,69 +32,54 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { LoadingState, EmptyState } from "@/components/shared/states";
-import { useToast } from "@/components/ui/toaster";
-import { useAuth } from "@/hooks/useAuth";
-import { logActivity } from "@/lib/audit";
+import { UnitToggle } from "@/components/shared/UnitToggle";
+import { useUnitChoice } from "@/hooks/useUnitChoice";
 import { formatDate, formatNumber } from "@/lib/utils";
 import {
-  computeAndStoreYieldStatistics,
+  buildYieldTrend,
   fetchAquacultureStatistics,
+  fetchCropStatistics,
+  fetchDashboardBreakdowns,
   fetchFisheriesStatistics,
   fetchLivestockStatistics,
-  fetchYieldStatistics,
-  fetchYieldTrend,
+  unitsByRecords,
 } from "@/features/analytics";
 import type { PeriodType } from "@/types/database";
 
 export default function AnalyticsPage() {
-  const qc = useQueryClient();
-  const { toast } = useToast();
-  const { profile, isAdmin } = useAuth();
   const [periodType, setPeriodType] = React.useState<PeriodType>("YEARLY");
 
-  const trend = useQuery({ queryKey: ["yield-trend"], queryFn: fetchYieldTrend });
-  const stats = useQuery({ queryKey: ["yield-statistics"], queryFn: fetchYieldStatistics });
+  // Shares the dashboard's query: the yearly yield/area series is one of the
+  // breakdowns computed in SQL (migration 0017), with yield kept per unit.
+  const trend = useQuery({ queryKey: ["dashboard-breakdowns"], queryFn: fetchDashboardBreakdowns });
+  const trendUnits = React.useMemo(
+    () => unitsByRecords(trend.data?.yieldTrend ?? []),
+    [trend.data]
+  );
+  const [trendUnit, setTrendUnit] = useUnitChoice(trendUnits);
+  const trendData = trend.data
+    ? buildYieldTrend(trend.data.yieldTrend, trend.data.areaTrend, trendUnit ?? "")
+    : [];
+  // Summaries are computed live by SQL functions for the selected period, so
+  // they always reflect the current records and need no recompute step.
+  const stats = useQuery({
+    queryKey: ["crop-statistics", periodType],
+    queryFn: () => fetchCropStatistics(periodType),
+  });
   const livestockStats = useQuery({
-    queryKey: ["livestock-statistics"],
-    queryFn: fetchLivestockStatistics,
+    queryKey: ["livestock-statistics", periodType],
+    queryFn: () => fetchLivestockStatistics(periodType),
   });
   const fisheriesStats = useQuery({
-    queryKey: ["fisheries-statistics"],
-    queryFn: fetchFisheriesStatistics,
+    queryKey: ["fisheries-statistics", periodType],
+    queryFn: () => fetchFisheriesStatistics(periodType),
   });
   const aquacultureStats = useQuery({
-    queryKey: ["aquaculture-statistics"],
-    queryFn: fetchAquacultureStatistics,
+    queryKey: ["aquaculture-statistics", periodType],
+    queryFn: () => fetchAquacultureStatistics(periodType),
   });
 
-  const computeMutation = useMutation({
-    mutationFn: () => computeAndStoreYieldStatistics(periodType),
-    onSuccess: async (count) => {
-      await logActivity({
-        userId: profile?.user_id ?? null,
-        action: "COMPUTE_STATISTICS",
-        entity: "yield_statistics",
-        details: `${periodType} · ${count} summaries (all sectors)`,
-      });
-      toast({
-        title: "Statistics computed",
-        description: `${count} ${periodType.toLowerCase()} summary record(s) stored across crops, livestock, fisheries, and aquaculture.`,
-        variant: "success",
-      });
-      qc.invalidateQueries({ queryKey: ["yield-statistics"] });
-      qc.invalidateQueries({ queryKey: ["livestock-statistics"] });
-      qc.invalidateQueries({ queryKey: ["fisheries-statistics"] });
-      qc.invalidateQueries({ queryKey: ["aquaculture-statistics"] });
-    },
-    onError: (err: unknown) =>
-      toast({
-        title: "Could not compute statistics",
-        description: err instanceof Error ? err.message : undefined,
-        variant: "error",
-      }),
-  });
-
-  const hasData = (trend.data?.length ?? 0) >= 2;
+  const hasData = trendData.length >= 2;
   const statRows = stats.data ?? [];
   const livestockRows = livestockStats.data ?? [];
   const fisheriesRows = fisheriesStats.data ?? [];
@@ -122,24 +105,30 @@ export default function AnalyticsPage() {
         ) : (
           <>
             <Card>
-              <CardHeader>
-                <CardTitle>Crop Yield Trend</CardTitle>
-                <CardDescription>
-                  Historical recorded yield per year, based on stored harvest records.
-                </CardDescription>
+              <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2 space-y-0">
+                <div className="space-y-1.5">
+                  <CardTitle>Crop Yield Trend</CardTitle>
+                  <CardDescription>
+                    Historical recorded yield per year
+                    {trendUnit ? ` in ${trendUnit}` : ""}, based on stored harvest records.
+                  </CardDescription>
+                </div>
+                <UnitToggle units={trendUnits} value={trendUnit} onChange={setTrendUnit} />
               </CardHeader>
               <CardContent>
                 <ResponsiveContainer width="100%" height={340}>
-                  <LineChart data={trend.data}>
+                  <LineChart data={trendData}>
                     <CartesianGrid strokeDasharray="3 3" />
                     <XAxis dataKey="period" fontSize={12} />
                     <YAxis fontSize={12} />
-                    <Tooltip formatter={(v: number) => formatNumber(v, 2)} />
+                    <Tooltip
+                      formatter={(v: number) => `${formatNumber(v, 2)}${trendUnit ? ` ${trendUnit}` : ""}`}
+                    />
                     <Legend />
                     <Line
                       type="monotone"
                       dataKey="yield"
-                      name="Yield"
+                      name={trendUnit ? `Yield (${trendUnit})` : "Yield"}
                       stroke="#1b9e4b"
                       strokeWidth={2.5}
                     />
@@ -155,7 +144,7 @@ export default function AnalyticsPage() {
               </CardHeader>
               <CardContent>
                 <ResponsiveContainer width="100%" height={300}>
-                  <AreaChart data={trend.data}>
+                  <AreaChart data={trendData}>
                     <defs>
                       <linearGradient id="areaFill" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="5%" stopColor="#1b9e4b" stopOpacity={0.4} />
@@ -181,60 +170,43 @@ export default function AnalyticsPage() {
           </>
         )}
 
-        {/* Stored statistical summaries — crops (yield_statistics) */}
+        <Card>
+          <CardContent className="flex flex-col gap-3 pt-6 sm:flex-row sm:items-end">
+            <div className="space-y-1.5">
+              <Label className="text-xs text-muted-foreground">Reporting period</Label>
+              <Select value={periodType} onValueChange={(v) => setPeriodType(v as PeriodType)}>
+                <SelectTrigger className="w-44">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="MONTHLY">Monthly</SelectItem>
+                  <SelectItem value="QUARTERLY">Quarterly</SelectItem>
+                  <SelectItem value="YEARLY">Yearly</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              The summaries below are computed from the current records for the selected period.
+            </p>
+          </CardContent>
+        </Card>
+
+        {/* Statistical summaries — crops */}
         <Card className="overflow-hidden">
           <CardHeader>
             <CardTitle>Crop Statistical Summaries</CardTitle>
             <CardDescription>
-              Computed per crop and barangay.{" "}
-              {isAdmin
-                ? "Recomputing refreshes crop, livestock, and fisheries summaries for the selected reporting period."
-                : "Summaries are recomputed by the Municipal Agriculturalist."}
+              Computed per crop, barangay and harvest unit. Yields recorded in different units are
+              never added together.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">
-            {/* Recomputation replaces stored summaries municipality-wide, so it
-                is restricted to the Municipal Agriculturalist and enforced by
-                the compute-statistics Edge Function. */}
-            {isAdmin && (
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-                <div className="space-y-1.5">
-                  <Label className="text-xs text-muted-foreground">Reporting period</Label>
-                  <Select value={periodType} onValueChange={(v) => setPeriodType(v as PeriodType)}>
-                    <SelectTrigger className="w-44">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="MONTHLY">Monthly</SelectItem>
-                      <SelectItem value="QUARTERLY">Quarterly</SelectItem>
-                      <SelectItem value="YEARLY">Yearly</SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-                <Button
-                  onClick={() => computeMutation.mutate()}
-                  disabled={computeMutation.isPending}
-                >
-                  {computeMutation.isPending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <Calculator className="h-4 w-4" />
-                  )}
-                  Compute &amp; store
-                </Button>
-              </div>
-            )}
-
             {stats.isLoading ? (
               <LoadingState label="Loading summaries…" />
             ) : statRows.length === 0 ? (
               <EmptyState
-                title="No statistics stored yet"
-                description={
-                  isAdmin
-                    ? "Choose a period and click Compute & store to generate summaries."
-                    : "The Municipal Agriculturalist has not generated summaries for this period yet."
-                }
+                title="No harvest records yet"
+                description="Summaries appear once harvests have been recorded."
               />
             ) : (
               <div className="overflow-x-auto rounded-md border">
@@ -246,23 +218,25 @@ export default function AnalyticsPage() {
                       <TableHead>Period</TableHead>
                       <TableHead>Area (ha)</TableHead>
                       <TableHead>Total Yield</TableHead>
+                      <TableHead>Unit</TableHead>
                       <TableHead>Avg/ha</TableHead>
                       <TableHead>Farmers</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {statRows.map((s) => (
-                      <TableRow key={s.stat_id}>
-                        <TableCell className="font-medium">{s.crops?.crop_name ?? "—"}</TableCell>
+                      <TableRow key={`${s.crop_id}|${s.barangay ?? ""}|${s.unit}|${s.period_start}`}>
+                        <TableCell className="font-medium">{s.crop_name}</TableCell>
                         <TableCell>{s.barangay ?? "All"}</TableCell>
                         <TableCell className="whitespace-nowrap text-sm">
                           <Badge variant="secondary" className="mr-1">
-                            {s.period_type}
+                            {periodType}
                           </Badge>
                           {formatDate(s.period_start)} – {formatDate(s.period_end)}
                         </TableCell>
                         <TableCell>{formatNumber(s.total_area_planted, 2)}</TableCell>
                         <TableCell>{formatNumber(s.total_yield, 2)}</TableCell>
+                        <TableCell>{s.unit}</TableCell>
                         <TableCell>{formatNumber(s.average_yield_per_hectare, 2)}</TableCell>
                         <TableCell>{formatNumber(s.farmer_count)}</TableCell>
                       </TableRow>
@@ -274,7 +248,7 @@ export default function AnalyticsPage() {
           </CardContent>
         </Card>
 
-        {/* Stored statistical summaries — livestock & poultry */}
+        {/* Statistical summaries — livestock & poultry */}
         <Card className="overflow-hidden">
           <CardHeader>
             <CardTitle>Livestock & Poultry Statistical Summaries</CardTitle>
@@ -287,12 +261,8 @@ export default function AnalyticsPage() {
               <LoadingState label="Loading summaries…" />
             ) : livestockRows.length === 0 ? (
               <EmptyState
-                title="No livestock statistics stored yet"
-                description={
-                  isAdmin
-                    ? "Use Compute & store above to generate summaries."
-                    : "The Municipal Agriculturalist has not generated summaries for this period yet."
-                }
+                title="No livestock records yet"
+                description="Summaries appear once livestock records have been encoded."
               />
             ) : (
               <div className="overflow-x-auto rounded-md border">
@@ -311,14 +281,12 @@ export default function AnalyticsPage() {
                   </TableHeader>
                   <TableBody>
                     {livestockRows.map((s) => (
-                      <TableRow key={s.stat_id}>
-                        <TableCell className="font-medium">
-                          {s.livestock_species?.species_name ?? "—"}
-                        </TableCell>
+                      <TableRow key={`${s.species_id}|${s.barangay ?? ""}|${s.period_start}`}>
+                        <TableCell className="font-medium">{s.species_name}</TableCell>
                         <TableCell>{s.barangay ?? "All"}</TableCell>
                         <TableCell className="whitespace-nowrap text-sm">
                           <Badge variant="secondary" className="mr-1">
-                            {s.period_type}
+                            {periodType}
                           </Badge>
                           {formatDate(s.period_start)} – {formatDate(s.period_end)}
                         </TableCell>
@@ -336,7 +304,7 @@ export default function AnalyticsPage() {
           </CardContent>
         </Card>
 
-        {/* Stored statistical summaries — fisheries */}
+        {/* Statistical summaries — fisheries */}
         <Card className="overflow-hidden">
           <CardHeader>
             <CardTitle>Fisheries Statistical Summaries</CardTitle>
@@ -349,12 +317,8 @@ export default function AnalyticsPage() {
               <LoadingState label="Loading summaries…" />
             ) : fisheriesRows.length === 0 ? (
               <EmptyState
-                title="No fisheries statistics stored yet"
-                description={
-                  isAdmin
-                    ? "Use Compute & store above to generate summaries."
-                    : "The Municipal Agriculturalist has not generated summaries for this period yet."
-                }
+                title="No fish catch records yet"
+                description="Summaries appear once fish catch has been encoded."
               />
             ) : (
               <div className="overflow-x-auto rounded-md border">
@@ -371,7 +335,7 @@ export default function AnalyticsPage() {
                   </TableHeader>
                   <TableBody>
                     {fisheriesRows.map((s) => (
-                      <TableRow key={s.stat_id}>
+                      <TableRow key={`${s.subsector}|${s.species_name}|${s.unit}|${s.period_start}`}>
                         <TableCell className="font-medium">
                           {s.subsector === "MARINE_MUNICIPAL"
                             ? "Marine (municipal)"
@@ -380,7 +344,7 @@ export default function AnalyticsPage() {
                         <TableCell>{s.species_name}</TableCell>
                         <TableCell className="whitespace-nowrap text-sm">
                           <Badge variant="secondary" className="mr-1">
-                            {s.period_type}
+                            {periodType}
                           </Badge>
                           {formatDate(s.period_start)} – {formatDate(s.period_end)}
                         </TableCell>
@@ -396,7 +360,7 @@ export default function AnalyticsPage() {
           </CardContent>
         </Card>
 
-        {/* Stored statistical summaries — aquaculture */}
+        {/* Statistical summaries — aquaculture */}
         <Card className="overflow-hidden">
           <CardHeader>
             <CardTitle>Aquaculture Statistical Summaries</CardTitle>
@@ -410,12 +374,8 @@ export default function AnalyticsPage() {
               <LoadingState label="Loading summaries…" />
             ) : aquacultureRows.length === 0 ? (
               <EmptyState
-                title="No aquaculture statistics stored yet"
-                description={
-                  isAdmin
-                    ? "Use Compute & store above to generate summaries."
-                    : "The Municipal Agriculturalist has not generated summaries for this period yet."
-                }
+                title="No aquaculture cycles yet"
+                description="Summaries appear once culture cycles have been encoded."
               />
             ) : (
               <div className="overflow-x-auto rounded-md border">
@@ -435,12 +395,12 @@ export default function AnalyticsPage() {
                   </TableHeader>
                   <TableBody>
                     {aquacultureRows.map((s) => (
-                      <TableRow key={s.stat_id}>
+                      <TableRow key={`${s.species_name}|${s.site_type ?? ""}|${s.unit}|${s.period_start}`}>
                         <TableCell className="font-medium">{s.species_name}</TableCell>
                         <TableCell>{s.site_type ?? "All"}</TableCell>
                         <TableCell className="whitespace-nowrap text-sm">
                           <Badge variant="secondary" className="mr-1">
-                            {s.period_type}
+                            {periodType}
                           </Badge>
                           {formatDate(s.period_start)} – {formatDate(s.period_end)}
                         </TableCell>

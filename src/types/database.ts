@@ -93,21 +93,6 @@ export interface HarvestInventory {
   planting_records?: PlantingRecord | null;
 }
 
-export interface YieldStatistic {
-  stat_id: number;
-  crop_id: number;
-  barangay: string | null;
-  period_type: PeriodType;
-  period_start: string;
-  period_end: string;
-  total_area_planted: number | null;
-  total_yield: number | null;
-  average_yield_per_hectare: number | null;
-  farmer_count: number | null;
-  computed_at: string;
-  crops?: Pick<Crop, "crop_name"> | null;
-}
-
 export interface AuditLog {
   log_id: number;
   user_id: number | null;
@@ -203,51 +188,6 @@ export interface AquacultureCycle {
   unit: string;
   status: AquaCycleStatus;
   aquaculture_sites?: Pick<AquacultureSite, "site_name" | "barangay"> | null;
-}
-
-export interface LivestockStatistic {
-  stat_id: number;
-  species_id: number;
-  barangay: string | null;
-  period_type: PeriodType;
-  period_start: string;
-  period_end: string;
-  total_inventory: number | null;
-  total_births: number | null;
-  total_deaths: number | null;
-  total_disposed: number | null;
-  total_production: number | null;
-  computed_at: string;
-  livestock_species?: Pick<LivestockSpecies, "species_name" | "category"> | null;
-}
-
-export interface FisheriesStatistic {
-  stat_id: number;
-  subsector: FisheriesSubsector;
-  species_name: string;
-  unit: string;
-  period_type: PeriodType;
-  period_start: string;
-  period_end: string;
-  total_catch: number | null;
-  catch_records: number | null;
-  computed_at: string;
-}
-
-export interface AquacultureStatistic {
-  stat_id: number;
-  species_name: string;
-  site_type: AquaSiteType | null;
-  unit: string;
-  period_type: PeriodType;
-  period_start: string;
-  period_end: string;
-  total_stocked: number | null;
-  total_harvested: number | null;
-  active_cycles: number | null;
-  harvested_cycles: number | null;
-  lost_cycles: number | null;
-  computed_at: string;
 }
 
 // ---------------------------------------------------------------------------

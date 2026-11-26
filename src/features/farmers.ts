@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { containsPattern, fetchAll } from "@/lib/fetchAll";
 import type { Farmer, Sex } from "@/types/database";
 
 export interface FarmerInput {
@@ -41,18 +42,15 @@ export interface FarmerFilters {
 }
 
 export async function fetchDistinctBarangays(): Promise<string[]> {
-  const { data, error } = await supabase
-    .from("farmers")
-    .select("barangay")
-    .not("barangay", "is", null);
-  if (error) throw error;
-  const unique = Array.from(
-    new Set(
-      (data as { barangay: string }[])
-        ?.map((d) => d.barangay?.trim())
-        .filter(Boolean) ?? []
-    )
+  const data = await fetchAll<{ barangay: string }>((from, to) =>
+    supabase
+      .from("farmers")
+      .select("barangay")
+      .not("barangay", "is", null)
+      .order("farmer_id")
+      .range(from, to)
   );
+  const unique = Array.from(new Set(data.map((d) => d.barangay?.trim()).filter(Boolean)));
   return unique.sort();
 }
 
@@ -71,7 +69,7 @@ export async function fetchFarmers(
     .order("last_name", { ascending: true });
 
   if (search.trim()) {
-    const term = `%${search.trim()}%`;
+    const term = containsPattern(search);
     query = query.or(
       `first_name.ilike.${term},last_name.ilike.${term},barangay.ilike.${term},contact_no.ilike.${term}`
     );
@@ -96,15 +94,14 @@ export async function fetchFarmers(
   if (filters.sector && filters.sector !== "ALL") {
     const source = SECTOR_SOURCES.find((s) => s.key === filters.sector);
     if (source) {
-      const { data: sectorRows, error: sectorErr } = await supabase
-        .from(source.table)
-        .select("farmer_id");
-      if (sectorErr) throw sectorErr;
+      const sectorRows = await fetchAll<{ farmer_id?: number | null }>((from, to) =>
+        supabase.from(source.table).select("farmer_id").order("farmer_id").range(from, to)
+      );
       const ids = Array.from(
         new Set(
-          (sectorRows as { farmer_id?: number | null }[])
-            ?.map((r) => r.farmer_id)
-            .filter((id): id is number => typeof id === "number") ?? []
+          sectorRows
+            .map((r) => r.farmer_id)
+            .filter((id): id is number => typeof id === "number")
         )
       );
       if (ids.length === 0) {
@@ -255,10 +252,12 @@ export interface FarmerOption {
 
 /** Lightweight list of producers for select inputs (livestock, fisheries, aquaculture). */
 export async function fetchFarmerOptions(): Promise<FarmerOption[]> {
-  const { data, error } = await supabase
-    .from("farmers")
-    .select("farmer_id, first_name, last_name, barangay")
-    .order("last_name");
-  if (error) throw error;
-  return (data as FarmerOption[]) ?? [];
+  return fetchAll<FarmerOption>((from, to) =>
+    supabase
+      .from("farmers")
+      .select("farmer_id, first_name, last_name, barangay")
+      .order("last_name")
+      .order("farmer_id")
+      .range(from, to)
+  );
 }

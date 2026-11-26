@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { containsPattern, fetchAll } from "@/lib/fetchAll";
 import type { Crop } from "@/types/database";
 
 export interface CropInput {
@@ -17,17 +18,16 @@ export interface CropPage {
 }
 
 export async function fetchDistinctCropCategories(): Promise<string[]> {
-  const { data, error } = await supabase
-    .from("crops")
-    .select("crop_category")
-    .not("crop_category", "is", null);
-  if (error) throw error;
+  const data = await fetchAll<{ crop_category: string }>((from, to) =>
+    supabase
+      .from("crops")
+      .select("crop_category")
+      .not("crop_category", "is", null)
+      .order("crop_id")
+      .range(from, to)
+  );
   const unique = Array.from(
-    new Set(
-      (data as { crop_category: string }[])
-        ?.map((d) => d.crop_category?.trim())
-        .filter(Boolean) ?? []
-    )
+    new Set(data.map((d) => d.crop_category?.trim()).filter(Boolean))
   );
   return unique.sort();
 }
@@ -46,7 +46,7 @@ export async function fetchCrops(
     .order("crop_name");
 
   if (search.trim()) {
-    const term = `%${search.trim()}%`;
+    const term = containsPattern(search);
     query = query.or(`crop_name.ilike.${term},crop_category.ilike.${term}`);
   }
 

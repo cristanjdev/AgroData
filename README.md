@@ -44,15 +44,15 @@ AGRODATA covers integrated capabilities across three production domains — **cr
 | Routing | React Router |
 | Server state | TanStack Query |
 | Charts | Recharts |
-| Backend / DB | Supabase (PostgreSQL, Auth, Storage, Row Level Security) |
-| Server-side logic | Supabase Edge Functions (Deno): `generate-report`, `compute-statistics` |
+| Backend / DB | Supabase (PostgreSQL, Auth, Row Level Security) |
+| Server-side logic | Supabase Edge Functions (Deno): `generate-report`, `create-oma-user`; SQL aggregation functions for analytics |
 
 ## Project structure
 
 ```
 AgroData/
 ├─ supabase/migrations/      # SQL schema, RLS policies, seed data
-├─ supabase/functions/       # Edge Functions (report generation, statistics)
+├─ supabase/functions/       # Edge Functions (report generation, account provisioning)
 ├─ src/
 │  ├─ components/ui/         # shadcn/ui primitives
 │  ├─ components/shared/     # layout, sidebar, header, shared widgets
@@ -93,28 +93,33 @@ In the Supabase dashboard, open **SQL Editor** and run, in order:
 4. `supabase/migrations/0004_require_profile_rls.sql` (locks data access to active OMA profiles)
 5. `supabase/migrations/0005_backup_support.sql` (enables ID-preserving Backup & Restore)
 6. `supabase/migrations/0006_livestock_fisheries.sql` (adds livestock/poultry & fisheries/aquaculture modules)
-7. `supabase/migrations/0007_sector_statistics.sql` (adds `livestock_statistics` & `fisheries_statistics`; **required** for the Analytics page)
+7. `supabase/migrations/0007_sector_statistics.sql` (superseded by `0016`: the stored summary tables it creates are dropped there)
 8. `supabase/migrations/0008_backup_sector_support.sql` (includes the sector tables in Backup & Restore)
 9. `supabase/migrations/0009_sector_rls_hardening.sql` (**security**: requires an active OMA profile for the sector tables, matching the crop tables)
 10. `supabase/migrations/0010_function_execute_hardening.sql` (**security**: revokes anon/PUBLIC EXECUTE on definer helpers; re-checks admin inside `resync_identity_sequences`)
 11. `supabase/migrations/0011_revoke_role_name_execute.sql` (**security**: removes the last unnecessary role grant)
-12. `supabase/migrations/0012_aquaculture_statistics.sql` (adds `aquaculture_statistics` for the Analytics aquaculture summaries and the Aquaculture Stocking & Harvest report)
-13. `supabase/migrations/0013_statistics_unit_and_txn.sql` (adds unit-aware fisheries stats and a transactional recompute function)
+12. `supabase/migrations/0012_aquaculture_statistics.sql` (superseded by `0016`)
+13. `supabase/migrations/0013_statistics_unit_and_txn.sql` (superseded by `0016`)
 14. `supabase/migrations/0014_reference_catalogs.sql` (adds admin-managed `measurement_units` and `aquatic_species` catalogs used by the sector forms)
+15. `supabase/migrations/0015_audit_restore_admin_hardening.sql` (**security/integrity**: admin-only audit log reads, server-enforced audit actor, "last administrator" protection, and the atomic `restore_backup` function that **Backup & Restore requires**)
+16. `supabase/migrations/0016_live_statistics_functions.sql` (**required for Analytics**: replaces the stored `yield_statistics`, `livestock_statistics`, `fisheries_statistics` and `aquaculture_statistics` tables with SQL functions that compute the same summaries on demand)
+17. `supabase/migrations/0017_dashboard_functions.sql` (**required for the Dashboard and the Analytics trend chart**: `dashboard_summary()` and `dashboard_breakdowns()` compute every dashboard figure in SQL and keep quantities in different units separate)
 
-> Run **all** migrations through `0014`. Stopping early leaves the Analytics page
-> without its statistics tables (migrations 0007, 0012–0013) and leaves the sector tables
+> Run **all** migrations through `0017`. Stopping early leaves the Dashboard without
+> its figures (migration 0017), the Analytics page
+> without its statistics functions (migration 0016), and leaves the sector tables
 > reachable by any authenticated account with no OMA profile (migrations 0009–0011 close this).
 > Migration `0014` adds the reference catalogs the sector forms use for units and species.
+> Migration `0015` adds `restore_backup()`; without it the Restore screen fails.
 
-(Or simply run the all-in-one `supabase/setup_all.sql`, which already includes the
-`0009` active-profile policies for the sector tables, then optionally
-`supabase/sample_data.sql` for demo data. If you use `setup_all.sql`, still apply
-migrations `0010` and `0011` afterward for the function-execute hardening.)
+`supabase/setup_all.sql` is a **legacy bootstrap that predates migrations 0010-0015 and
+drops existing AGRODATA tables when run**. Do not use it on a database that holds data.
+Prefer the numbered migrations above; `supabase/sample_data.sql` can be run afterward for
+demo data.
 
 ### 4. Deploy the Edge Functions
 
-Report generation (Reports page) and statistical-summary computation (Analytics → "Compute & store") run server-side as Supabase Edge Functions. Deploy them with the Supabase CLI:
+Report generation (Reports page) and account provisioning (User Accounts → Add User) run server-side as Supabase Edge Functions. Deploy them with the Supabase CLI:
 
 ```bash
 # One-time: install the CLI and link the project
@@ -124,12 +129,11 @@ supabase link --project-ref your-project-ref
 
 # Deploy the functions
 supabase functions deploy generate-report
-supabase functions deploy compute-statistics
 supabase functions deploy create-oma-user
 ```
 
-All three require an authenticated user (JWT verification is on). `generate-report` and
-`compute-statistics` query under the caller's Row Level Security context and additionally verify
+Both require an authenticated user (JWT verification is on). `generate-report` queries
+under the caller's Row Level Security context and additionally verifies
 that the caller holds the Municipal Agriculturalist role, so they cannot be invoked by an encoder
 calling the endpoint directly. For local development you can serve them with
 `supabase functions serve`.
@@ -190,6 +194,8 @@ setting no longer blocks sign-in.
 | `npm run build` | Type-check and build for production |
 | `npm run preview` | Preview the production build |
 | `npm run typecheck` | Type-check only |
+| `npm run lint` | Run ESLint |
+| `npm test` | Run the Vitest suite |
 
 ## Deployment
 
@@ -217,7 +223,25 @@ setting no longer blocks sign-in.
   (leaked-password checking requires the Pro plan), and confirm the production URL is in
   the allowed redirect list so password resets work.
 - Repeated failed logins are locked client-side after 3 attempts, on top of
-  Supabase's server-side auth rate limiting.
+  Supabase's server-side auth rate limiting. The client-side lock is a usability
+  aid only (it lives in `localStorage` and can be cleared); Supabase's server-side
+  rate limiting is the actual protection.
+- Audit entries are written by the browser, but a database trigger forces the actor and
+  timestamp to the signed-in user for everyone except the Municipal Agriculturalist (who
+  is exempt only so a backup restore can re-insert historical rows). Only the
+  Municipal Agriculturalist can read the audit log.
+- The database refuses to deactivate, demote, or delete the last active Municipal
+  Agriculturalist, and deactivated accounts lose admin privileges immediately.
+- Supabase returns at most 1,000 rows per request. Backups and reports page through
+  tables (`src/lib/fetchAll.ts`, `supabase/functions/_shared/fetchAll.ts`), so they stay
+  complete past that size. Any new "read the whole table" query must do the same. Dashboard
+  figures are computed in SQL (`dashboard_summary`, `dashboard_breakdowns`), so the browser
+  never downloads whole tables to add them up.
+- Quantities recorded in different units (kg, pieces, sacks, …) are never added together on
+  the dashboard: each card shows the most-recorded unit with the others listed beneath it, and
+  charts switch between units.
+- Restore runs as a single database transaction (`restore_backup`): it either applies in
+  full or not at all.
 
 ### Note on the `Users.password_hash` field (ERD vs implementation)
 

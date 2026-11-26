@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { containsPattern } from "@/lib/fetchAll";
 import type { AppUser, UserRole } from "@/types/database";
 
 export interface UserPage { rows: AppUser[]; total: number; }
@@ -22,7 +23,7 @@ export async function fetchUsers(
     .order("created_at", { ascending: false })
     .range(from, to);
   if (search.trim()) {
-    const term = `%${search.trim()}%`;
+    const term = containsPattern(search);
     query = query.or(`first_name.ilike.${term},last_name.ilike.${term},email.ilike.${term},username.ilike.${term}`);
   }
   if (filters.roleId) query = query.eq("role_id", filters.roleId);

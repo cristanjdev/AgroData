@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { containsPattern, fetchAll } from "@/lib/fetchAll";
 import type { FarmPlot, HarvestInventory, PlantingRecord, PlantingStatus } from "@/types/database";
 
 export interface PlantingInput {
@@ -39,7 +40,7 @@ export async function fetchPlantingRecords(
     .order("planting_date", { ascending: false });
 
   if (search.trim()) {
-    const term = `%${search.trim()}%`;
+    const term = containsPattern(search);
     query = query.or(`crops.crop_name.ilike.${term},planting_status.ilike.${term}`);
   }
 
@@ -66,13 +67,19 @@ export async function fetchPlantingRecords(
 }
 
 export async function fetchPlotOptions(): Promise<FarmPlot[]> {
-  const { data, error } = await supabase
-    .from("farm_plots")
-    .select("*, farms(farm_name, barangay)")
-    .eq("status", "ACTIVE")
-    .order("plot_number");
-  if (error) throw error;
-  return (data as FarmPlot[]) ?? [];
+  return fetchAll<FarmPlot>(
+    (from, to) =>
+      supabase
+        .from("farm_plots")
+        .select("*, farms(farm_name, barangay)")
+        .eq("status", "ACTIVE")
+        .order("plot_number")
+        .order("plot_id")
+        .range(from, to) as unknown as PromiseLike<{
+        data: FarmPlot[] | null;
+        error: { message: string } | null;
+      }>
+  );
 }
 
 export async function createPlanting(input: PlantingInput): Promise<PlantingRecord> {
@@ -144,9 +151,18 @@ export async function fetchHarvests(
     return { rows: (data as HarvestInventory[]) ?? [], total: count ?? 0 };
   }
 
-  const { data, error } = await query;
-  if (error) throw error;
-  let allRows = (data as HarvestInventory[]) ?? [];
+  // Search and crop filters run client-side, so read every matching row
+  // (paged) rather than only the first 1000.
+  // Add the tiebreaker once: the builder is mutable, so re-applying it per page
+  // would pile duplicate `order` terms onto the request.
+  const ordered = query.order("inventory_id");
+  let allRows = await fetchAll<HarvestInventory>(
+    (from, to) =>
+      ordered.range(from, to) as unknown as PromiseLike<{
+        data: HarvestInventory[] | null;
+        error: { message: string } | null;
+      }>
+  );
 
   if (hasCropFilter) {
     allRows = allRows.filter((h) => h.planting_records?.crops?.crop_name === filters.cropName);
@@ -178,12 +194,18 @@ export async function fetchHarvests(
 }
 
 export async function fetchHarvestablePlantings(): Promise<PlantingRecord[]> {
-  const { data, error } = await supabase
-    .from("planting_records")
-    .select("*, crops(crop_name), farm_plots(plot_number, farms(farm_name, barangay))")
-    .order("planting_date", { ascending: false });
-  if (error) throw error;
-  return (data as PlantingRecord[]) ?? [];
+  return fetchAll<PlantingRecord>(
+    (from, to) =>
+      supabase
+        .from("planting_records")
+        .select("*, crops(crop_name), farm_plots(plot_number, farms(farm_name, barangay))")
+        .order("planting_date", { ascending: false })
+        .order("planting_id")
+        .range(from, to) as unknown as PromiseLike<{
+        data: PlantingRecord[] | null;
+        error: { message: string } | null;
+      }>
+  );
 }
 
 export async function createHarvest(input: HarvestInput): Promise<HarvestInventory> {

@@ -15,12 +15,15 @@ import { ModeToggle } from "@/components/mode-toggle";
 type Mode = "login" | "forgot";
 
 export default function LoginPage() {
-  const { session, signIn } = useAuth();
+  const { session, signIn, accessDenied } = useAuth();
   const navigate = useNavigate();
   const [mode, setMode] = React.useState<Mode>("login");
   const [email, setEmail] = React.useState("");
   const [password, setPassword] = React.useState("");
-  const [error, setError] = React.useState<string | null>(null);
+  const [localError, setError] = React.useState<string | null>(null);
+  // An authenticated-but-refused account (deactivated / unlinked) is reported by
+  // the auth provider after it signs the user back out.
+  const error = localError ?? accessDenied;
   const [submitting, setSubmitting] = React.useState(false);
   const [resetSent, setResetSent] = React.useState(false);
   const [lockRemaining, setLockRemaining] = React.useState(0);

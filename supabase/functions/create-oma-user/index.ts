@@ -51,13 +51,16 @@ Deno.serve(async (req: Request) => {
 
     // Reject duplicates before touching Auth, so we fail cleanly rather than
     // creating an account that cannot be linked to a profile.
-    const { data: clash, error: clashError } = await admin
-      .from("users")
-      .select("user_id, email, username")
-      .or(`email.eq.${email},username.eq.${body.username.trim()}`)
-      .maybeSingle();
-    if (clashError) throw clashError;
-    if (clash) {
+    // Two parameterised lookups instead of a string-built `.or()` filter, so a
+    // username containing commas or parentheses cannot alter the query.
+    const username = body.username.trim();
+    const [byEmail, byUsername] = await Promise.all([
+      admin.from("users").select("user_id").eq("email", email).limit(1),
+      admin.from("users").select("user_id").eq("username", username).limit(1),
+    ]);
+    if (byEmail.error) throw byEmail.error;
+    if (byUsername.error) throw byUsername.error;
+    if ((byEmail.data?.length ?? 0) > 0 || (byUsername.data?.length ?? 0) > 0) {
       return jsonResponse(
         { error: "An account with this email or username already exists." },
         409
@@ -94,7 +97,7 @@ Deno.serve(async (req: Request) => {
         first_name: body.first_name.trim(),
         last_name: body.last_name.trim(),
         email,
-        username: body.username.trim(),
+        username,
       })
       .select("*, user_roles(*)")
       .single();

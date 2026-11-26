@@ -33,3 +33,7 @@ dist-ssr
 docs/*.xlsx
 docs/*.docx
 docs/*.pdf
+
+# Build info and local data exports
+*.tsbuildinfo
+*.xlsx

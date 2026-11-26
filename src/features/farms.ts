@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { containsPattern, fetchAll } from "@/lib/fetchAll";
 import type { Farm, Farmer, FarmPlot, IrrigationType, SoilType } from "@/types/database";
 
 export interface FarmInput {
@@ -19,18 +20,15 @@ export interface FarmFilters {
 }
 
 export async function fetchDistinctFarmBarangays(): Promise<string[]> {
-  const { data, error } = await supabase
-    .from("farms")
-    .select("barangay")
-    .not("barangay", "is", null);
-  if (error) throw error;
-  const unique = Array.from(
-    new Set(
-      (data as { barangay: string }[])
-        ?.map((d) => d.barangay?.trim())
-        .filter(Boolean) ?? []
-    )
+  const data = await fetchAll<{ barangay: string }>((from, to) =>
+    supabase
+      .from("farms")
+      .select("barangay")
+      .not("barangay", "is", null)
+      .order("farm_id")
+      .range(from, to)
   );
+  const unique = Array.from(new Set(data.map((d) => d.barangay?.trim()).filter(Boolean)));
   return unique.sort();
 }
 
@@ -48,7 +46,7 @@ export async function fetchFarms(
     .order("farm_name");
 
   if (search.trim()) {
-    const term = `%${search.trim()}%`;
+    const term = containsPattern(search);
     query = query.or(`farm_name.ilike.${term},barangay.ilike.${term}`);
   }
 
@@ -72,12 +70,14 @@ export async function fetchFarms(
 }
 
 export async function fetchFarmerOptions(): Promise<Pick<Farmer, "farmer_id" | "first_name" | "last_name">[]> {
-  const { data, error } = await supabase
-    .from("farmers")
-    .select("farmer_id, first_name, last_name")
-    .order("last_name");
-  if (error) throw error;
-  return data ?? [];
+  return fetchAll<Pick<Farmer, "farmer_id" | "first_name" | "last_name">>((from, to) =>
+    supabase
+      .from("farmers")
+      .select("farmer_id, first_name, last_name")
+      .order("last_name")
+      .order("farmer_id")
+      .range(from, to)
+  );
 }
 
 export async function createFarm(input: FarmInput): Promise<Farm> {
@@ -131,7 +131,7 @@ export async function fetchPlots(
     .order("plot_id", { ascending: false });
 
   if (search.trim()) {
-    const term = `%${search.trim()}%`;
+    const term = containsPattern(search);
     query = query.or(`plot_number.ilike.${term}`);
   }
 
@@ -151,12 +151,14 @@ export async function fetchPlots(
 }
 
 export async function fetchFarmOptions(): Promise<Pick<Farm, "farm_id" | "farm_name" | "barangay">[]> {
-  const { data, error } = await supabase
-    .from("farms")
-    .select("farm_id, farm_name, barangay")
-    .order("farm_name");
-  if (error) throw error;
-  return (data as Pick<Farm, "farm_id" | "farm_name" | "barangay">[]) ?? [];
+  return fetchAll<Pick<Farm, "farm_id" | "farm_name" | "barangay">>((from, to) =>
+    supabase
+      .from("farms")
+      .select("farm_id, farm_name, barangay")
+      .order("farm_name")
+      .order("farm_id")
+      .range(from, to)
+  );
 }
 
 export async function createPlot(input: PlotInput): Promise<FarmPlot> {

@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { containsPattern, fetchAll } from "@/lib/fetchAll";
 import { todayISO } from "@/lib/utils";
 import type {
   AnimalProductType,
@@ -102,7 +103,7 @@ export async function fetchLivestockRecords(
     .order("record_date", { ascending: false })
     .range(from, to);
   if (search.trim()) {
-    const term = `%${search.trim()}%`;
+    const term = containsPattern(search);
     query = query.or(`barangay.ilike.${term},notes.ilike.${term}`);
   }
   if (filters.speciesId) query = query.eq("species_id", filters.speciesId);
@@ -115,13 +116,21 @@ export async function fetchLivestockRecords(
 }
 
 export async function fetchDistinctLivestockBarangays(): Promise<string[]> {
-  const { data, error } = await supabase
-    .from("livestock_records")
-    .select("barangay")
-    .not("barangay", "is", null);
-  if (error) return [];
+  let data: { barangay: string }[];
+  try {
+    data = await fetchAll<{ barangay: string }>((from, to) =>
+      supabase
+        .from("livestock_records")
+        .select("barangay")
+        .not("barangay", "is", null)
+        .order("record_id")
+        .range(from, to)
+    );
+  } catch {
+    return [];
+  }
   const set = new Set<string>();
-  for (const row of (data as { barangay: string }[]) ?? []) {
+  for (const row of data) {
     if (row.barangay && row.barangay.trim()) {
       set.add(row.barangay.trim());
     }

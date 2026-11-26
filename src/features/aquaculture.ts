@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { containsPattern, fetchAll } from "@/lib/fetchAll";
 import { todayISO } from "@/lib/utils";
 import type {
   AquaCycleStatus,
@@ -46,7 +47,7 @@ export async function fetchAquacultureSites(
     .order("site_name")
     .range(from, to);
   if (search.trim()) {
-    const term = `%${search.trim()}%`;
+    const term = containsPattern(search);
     query = query.or(`site_name.ilike.${term},barangay.ilike.${term}`);
   }
   if (filters.environment) query = query.eq("water_environment", filters.environment);
@@ -58,13 +59,21 @@ export async function fetchAquacultureSites(
 }
 
 export async function fetchDistinctSiteBarangays(): Promise<string[]> {
-  const { data, error } = await supabase
-    .from("aquaculture_sites")
-    .select("barangay")
-    .not("barangay", "is", null);
-  if (error) return [];
+  let data: { barangay: string }[];
+  try {
+    data = await fetchAll<{ barangay: string }>((from, to) =>
+      supabase
+        .from("aquaculture_sites")
+        .select("barangay")
+        .not("barangay", "is", null)
+        .order("site_id")
+        .range(from, to)
+    );
+  } catch {
+    return [];
+  }
   const set = new Set<string>();
-  for (const row of (data as { barangay: string }[]) ?? []) {
+  for (const row of data) {
     if (row.barangay && row.barangay.trim()) {
       set.add(row.barangay.trim());
     }
@@ -106,12 +115,14 @@ export interface AquacultureSiteOption {
 }
 
 export async function fetchAquacultureSiteOptions(): Promise<AquacultureSiteOption[]> {
-  const { data, error } = await supabase
-    .from("aquaculture_sites")
-    .select("site_id, site_name, barangay")
-    .order("site_name");
-  if (error) throw error;
-  return (data as AquacultureSiteOption[]) ?? [];
+  return fetchAll<AquacultureSiteOption>((from, to) =>
+    supabase
+      .from("aquaculture_sites")
+      .select("site_id, site_name, barangay")
+      .order("site_name")
+      .order("site_id")
+      .range(from, to)
+  );
 }
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import { containsPattern } from "@/lib/fetchAll";
 import type { AuditLog } from "@/types/database";
 
 export interface AuditLogPage {
@@ -25,7 +26,7 @@ export async function fetchAuditLogs(
     .order("created_at", { ascending: false });
 
   if (search.trim()) {
-    const term = `%${search.trim()}%`;
+    const term = containsPattern(search);
     query = query.or(`action.ilike.${term},entity.ilike.${term},details.ilike.${term}`);
   }
 
